@@ -63,6 +63,7 @@ func (c *converter) ToContent(rawFile []byte, content *source.ContentEntity, met
 		return body, fmt.Errorf("unable to render body: %w", err)
 	}
 
+	// TODO: Add multi-stage template render loop here
 	templateId := content.ContentMetadata.TemplateId
 	templateStr := string(c.ctx.TemplateMap[templateId])
 

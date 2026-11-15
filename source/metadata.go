@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,11 +29,14 @@ const (
 
 	_defaultPostTemplate = "post.html"
 	_defaultPageTemplate = "page.html"
+)
 
-	// TODO: move to some kind of type system similar to an enum
-	_page_type     = "page"
-	_post_type     = "post"
-	_reserved_type = "reserved"
+type ContentType string
+
+const (
+	PageType     ContentType = "page"
+	PostType     ContentType = "post"
+	ReservedType ContentType = "reserved"
 )
 
 var (
@@ -80,10 +84,11 @@ func (sm *SiteMetadata) FlattenTaxonomy() error {
 	if len(sm.SiteTaxonomyReference) == 0 {
 		return nil
 	}
-	for k, v := range sm.SiteTaxonomyReference {
-		for kk, _ := range v {
-			sm.taxonomy[k] = append(sm.taxonomy[k], kk)
+	for LevelKey, LevelValue := range sm.SiteTaxonomyReference {
+		for TypeKey := range LevelValue {
+			sm.taxonomy[LevelKey] = append(sm.taxonomy[LevelKey], TypeKey)
 		}
+		sort.Strings(sm.taxonomy[LevelKey])
 	}
 	return nil
 }
@@ -106,14 +111,14 @@ type ContentEntity struct {
 	// Full path to original content file to be rendered:  pcroot/siteroot/posts/2006-01-02-some-post.md
 	InputPath string
 	// Is it a page a post or what?
-	ContentType string
+	ContentType ContentType
 }
 
 // TODO: This should be more dynamic, the base values that are standard can be defined, but the user should be able to add whatever they want whenever they want.
 type ContentMetadata struct {
 	Title        string `json:"title" yaml:"title"`
 	Image        string `json:"image" yaml:"image"`
-	ImageCaption string `json:"image_caption" yaml:"image_caption"`
+	ImageCaption string `json:"-" yaml:"image_caption"`
 	ImageMime    string `json:"-" yaml:"image_mime"`
 	Url          string `json:"url" yaml:"url"`
 	Description  string `json:"description" yaml:"description"`
@@ -270,7 +275,6 @@ func (m *metadata) appendTypes(level string, cm *ContentMetadata, siteMetadata *
 		id = strings.TrimSpace(id)
 		if id != "" && id != m.ctx.DefaultType {
 			siteMetadata.Contents[id] = append(siteMetadata.Contents[id], cm)
-			// TODO: Reserved value for additional meta on taxonomy or taxonomy subtypes
 			siteMetadata.AddTaxonomy(level, id)
 		}
 	}
@@ -283,7 +287,7 @@ func (m *metadata) buildPaths(root string, ce *ContentEntity) {
 	switch root {
 	case m.ctx.PostInputDir:
 
-		ce.ContentType = _post_type
+		ce.ContentType = PostType
 		if strings.TrimSpace(ce.ContentMetadata.TemplateId) == "" {
 			ce.ContentMetadata.TemplateId = _defaultPostTemplate
 		}
@@ -298,13 +302,13 @@ func (m *metadata) buildPaths(root string, ce *ContentEntity) {
 
 	case m.ctx.PageInputDir:
 
-		ce.ContentType = _page_type
+		ce.ContentType = PageType
 		if strings.TrimSpace(ce.ContentMetadata.TemplateId) == "" {
 			ce.ContentMetadata.TemplateId = _defaultPageTemplate
 		}
 
 	default:
-		ce.ContentType = _reserved_type
+		ce.ContentType = ReservedType
 	}
 
 	usePermalink := len(strings.TrimSpace(ce.ContentMetadata.Permalink)) > 1
@@ -438,7 +442,7 @@ func (m *metadata) updateSitemap(ce *ContentEntity, metadata *SiteMetadata, last
 	}
 
 	xmlUrl := SitemapUrl{Loc: mapUrl.String()}
-	if ce.ContentType == _post_type {
+	if ce.ContentType == PostType {
 		xmlDate := ce.ContentMetadata.Date
 		if xmlDate.IsZero() && m.ctx.SitemapAllowFileLastMod {
 			xmlDate = lastMod
