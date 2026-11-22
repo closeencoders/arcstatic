@@ -185,3 +185,11 @@ For the template, it should work as expected with you metadata available at runt
 </body>
 </html>
 ```
+
+## Ignore Parsing
+
+The transformer in the markdown parser has a condition which will ignore blocks of html with the "ssg-ignore" property.
+
+```html
+<div ssg-ignore>will not get parsed as markdown</div>
+```

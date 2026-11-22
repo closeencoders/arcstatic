@@ -66,8 +66,20 @@ func (m *Markdown) ToHtml(content []byte) (*HTMLResult, error) {
 
 func (t *nodeTransformer) Transform(docNode *ast.Document, reader text.Reader, pc parser.Context) {
 
+	ignore := false
 	_ = ast.Walk(docNode, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+
 		if !entering {
+			ignore = false
+			return ast.WalkContinue, nil
+		}
+
+		_, ok := node.AttributeString("ssg-ignore")
+		if ok {
+			ignore = true
+		}
+
+		if ignore {
 			return ast.WalkContinue, nil
 		}
 
