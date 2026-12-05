@@ -186,6 +186,21 @@ For the template, it should work as expected with you metadata available at runt
 </html>
 ```
 
+## Content Nested Components Accept Values
+
+The nested `values` function allows for passing in strings to a component which is pre-rendered before consuming the parent template.
+
+```go
+{{template "image-figure.html" (values "ImagePath" "/assets/img/posts/epic-image.webp" "Loading" "Lazy" "AltText" "Epic Image")}}
+```
+
+```html
+<figure>
+    <img src="{{.ImagePath}}" {{if .Loading}}loading="{{.Loading}}"{{end}} alt="{{.AltText}}">
+    <figcaption>{{.AltText}}</figcaption>
+</figure>
+```
+
 ## Ignore Parsing
 
 The transformer in the markdown parser has a condition which will ignore blocks of html with the "ssg-ignore" property.
