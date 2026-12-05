@@ -91,6 +91,11 @@ default_type: blog
 # Instructs the source loader to allow files without date prefixes e.g. 2006-10-10-mypost.md.
 # This could have performance impacts.
 allow_nameless_date_sort: true
+
+# Any paths that contains "/ignore/" or "/etc/" will not be included in the sitemap.xml
+sitemap_exclusions:
+  - /ignore/
+  - /etc/
 ```
 
 ## Example Feed
