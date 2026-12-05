@@ -47,6 +47,11 @@ func (c *converter) ToContent(rawFile []byte, content *source.ContentEntity, met
 		renderMap[k] = v
 	}
 
+	body, err = c.renderer.Render(renderMap, string(body))
+	if err != nil {
+		return body, fmt.Errorf("unable to render body: %w", err)
+	}
+
 	// TODO: Type detection should happen in the source phase
 	fileExt := strings.ToLower(filepath.Ext(content.FileName))
 	if fileExt == ".md" {
@@ -67,7 +72,6 @@ func (c *converter) ToContent(rawFile []byte, content *source.ContentEntity, met
 	templateId := content.ContentMetadata.TemplateId
 	templateStr := string(c.ctx.TemplateMap[templateId])
 
-	// re-render with template loaded only if template exists
 	if strings.TrimSpace(templateStr) != "" {
 		renderMap["Body"] = string(body)
 		body, err = c.renderer.Render(renderMap, templateStr)

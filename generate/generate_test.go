@@ -106,6 +106,32 @@ func TestContentConversion(t *testing.T) {
 	}
 }
 
+func TestValuesTemplateFunc(t *testing.T) {
+
+	t.Run("Values Template Func", func(t *testing.T) {
+
+		tr := TemplateRenderer{}
+
+		components := make(map[string][]byte)
+		placeholderData := make(map[string][]byte)
+
+		components["blah.html"] = []byte("<div><p>Name: {{.name}}, LastName: {{.LastName}}</div>")
+
+		if err := tr.Load(components, nil); err != nil {
+			t.Errorf("failed to load components for templating test: %v", err)
+		}
+
+		content := "<html><body>{{template \"blah.html\" (values \"name\" \"Jim\" \"LastName\" \"Bean\")}}</body></html>"
+
+		out, err := tr.Render(placeholderData, content)
+		if err != nil {
+			t.Errorf("failed to test value function, test page did not render %v", err)
+		}
+
+		testutil.AssertEqual(t, "output must apply values to template", string(out), "<html><body><div><p>Name: Jim, LastName: Bean</div></body></html>")
+	})
+}
+
 func createTestData(ctx *config.SiteContext, store testutil.FakeStorage) (*converter, *source.SiteMetadata, error) {
 
 	fr := &TemplateRenderer{}
