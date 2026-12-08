@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var (
@@ -21,6 +23,7 @@ type FileData struct {
 	Name      string
 	Extension string
 	Data      []byte
+	LastMod   time.Time
 }
 
 func SupportedContentFile(path string) bool {
@@ -29,6 +32,18 @@ func SupportedContentFile(path string) bool {
 
 func SupportedFile(path string) bool {
 	return hasExtension(path, supportedDataFileTypes, supportedContentTypes)
+}
+
+func GetMimeType(path string) string {
+	if len(path) < 3 {
+		slog.Debug("unsupported path length, must go to content file to find mime type")
+		return ""
+	}
+	mimeType := mime.TypeByExtension(filepath.Ext(path))
+	if mimeType != "" && strings.Contains(mimeType, ";") {
+		mimeType = strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0])
+	}
+	return mimeType
 }
 
 func hasExtension(path string, targetMaps ...map[string]struct{}) bool {
@@ -86,9 +101,22 @@ func LoadSiteFile(path string, fsys fs.FS) (FileData, error) {
 		return FileData{}, ErrUnsupported
 	}
 
+	info, err := fs.Stat(fsys, path)
+	if err != nil {
+		return FileData{}, fmt.Errorf("failed to read site file info %s: %w", path, err)
+	}
+
 	data, err := fs.ReadFile(fsys, path)
 	if err != nil {
 		return FileData{}, fmt.Errorf("failed to load site file %s: %w", path, err)
 	}
-	return FileData{Extension: filepath.Ext(path), Data: data, Name: filepath.Base(path)}, nil
+
+	fd := FileData{
+		Extension: filepath.Ext(path),
+		Data:      data,
+		Name:      filepath.Base(path),
+		LastMod:   info.ModTime(),
+	}
+
+	return fd, nil
 }

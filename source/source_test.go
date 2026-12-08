@@ -3,6 +3,7 @@ package source
 import (
 	"errors"
 	"path"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -74,6 +75,150 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestConfigOverrides(t *testing.T) {
+
+	const baseDir = "testlocation"
+	configLoc := path.Join(baseDir, ConfigName)
+
+	test := struct {
+		name       string
+		configFile fstest.MapFS
+
+		wantUrl          string
+		wantPostDir      string
+		wantPageDir      string
+		wantComponentDir string
+		wantTemplateDir  string
+		wantAssetsDir    string
+
+		wantErr error
+	}{
+		name: "Context Should Use All Overrides",
+		configFile: fstest.MapFS{
+			configLoc: &fstest.MapFile{
+				Data: []byte(
+					"site_url: https://location.com\n" +
+						"post_input_dir: location123/posts\n" +
+						"page_input_dir: location123/pages\n" +
+						"component_input_dir: location123/components\n" +
+						"template_input_dir: location123/templates\n" +
+						"assets_input_dir: location123/assets\n",
+				),
+			},
+		},
+		wantUrl:          "https://location.com",
+		wantPostDir:      "location123/posts",
+		wantPageDir:      "location123/pages",
+		wantComponentDir: "location123/components",
+		wantTemplateDir:  "location123/templates",
+		wantAssetsDir:    "location123/assets",
+	}
+
+	t.Run("Full Config Override Test", func(t *testing.T) {
+		store, _ := testutil.NewFakeStorage(test.configFile)
+		ctx, err := LoadSiteContext(baseDir, baseDir, store)
+		if err != nil {
+			if test.wantErr != nil && errors.Is(err, test.wantErr) {
+				return
+			}
+			t.Fatalf("unexpected error state while loading site context test: %v, wantErr: %v", err, test.wantErr)
+		}
+		testutil.AssertEqual(t, "SiteUrl", ctx.SiteURL, test.wantUrl)
+		testutil.AssertEqual(t, "PostInputDir", ctx.PostInputDir, test.wantPostDir)
+		testutil.AssertEqual(t, "PageInputDir", ctx.PageInputDir, test.wantPageDir)
+		testutil.AssertEqual(t, "ComponentInputDir", ctx.ComponentInputDir, test.wantComponentDir)
+		testutil.AssertEqual(t, "TemplateInputDir", ctx.TemplateInputDir, test.wantTemplateDir)
+		testutil.AssertEqual(t, "AssetsInputDir", ctx.AssetsInputDir, test.wantAssetsDir)
+	})
+}
+
+func TestSitemapLoading(t *testing.T) {
+
+	tests := []struct {
+		name string
+
+		fileName      string
+		fileData      []byte
+		exclusion     string
+		path          string
+		fullHtmlPaths bool
+
+		wantPath string
+	}{
+		{
+			name:      "Should Exclude From Sitemap When Matched",
+			path:      "fakepostloc",
+			fileName:  "fakepostloc/2026-06-01-basic_post.md",
+			fileData:  []byte("---\ntitle: Exclude Sitemap\ntype: posts\n---\n# Header"),
+			exclusion: "/posts",
+
+			fullHtmlPaths: true,
+		},
+		{
+			name:      "Should Not Exclude From Sitemap When Not Matched",
+			path:      "fakepostloc",
+			fileName:  "fakepostloc/2026-06-01-basic_post.md",
+			fileData:  []byte("---\ntitle: Include Sitemap\ntype: posts\n---\n# Header"),
+			exclusion: "/loc",
+			wantPath:  "http://yourdomain.com/posts/basic-post.html",
+
+			fullHtmlPaths: true,
+		},
+		{
+			name:      "Should Exclude From Sitemap When Matched",
+			path:      "fakepostloc",
+			fileName:  "fakepostloc/2026-06-01-basic_post.md",
+			fileData:  []byte("---\ntitle: Exclude Sitemap\ntype: posts\n---\n# Header"),
+			exclusion: "/posts",
+
+			fullHtmlPaths: false,
+		},
+		{
+			name:      "Should Not Exclude From Sitemap When Not Matched",
+			path:      "fakepostloc",
+			fileName:  "fakepostloc/2026-06-01-basic_post.md",
+			fileData:  []byte("---\ntitle: Include Sitemap\ntype: posts\n---\n# Header"),
+			exclusion: "/loc",
+			wantPath:  "http://yourdomain.com/posts/basic-post/",
+
+			fullHtmlPaths: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := CreateDefaultContext("public")
+			ctx.PostInputDir = test.path
+			ctx.AllowTaxonomyPaths = true
+			ctx.SitemapExclusions = []string{test.exclusion}
+			ctx.FullHtmlPaths = test.fullHtmlPaths
+
+			testFile := fstest.MapFS{test.fileName: &fstest.MapFile{Data: test.fileData}}
+			store, _ := testutil.NewFakeStorage(testFile)
+			ml := NewMetadata(ctx, store)
+
+			result, err := ml.LoadMetadata(ctx.PostInputDir)
+			if err != nil {
+				t.Fatalf("unexpected error %v", err)
+			}
+
+			if test.wantPath == "" {
+				if len(result.SiteMapUrlMetadata) > 0 {
+					for _, smu := range result.SiteMapUrlMetadata {
+						if strings.Contains(smu.Loc, test.exclusion) {
+							t.Errorf("path should be excluded from sitemap \nFound:[%s]\nExclu:[%s]", smu.Loc, test.exclusion)
+						}
+					}
+				}
+			} else if len(result.SiteMapUrlMetadata) == 0 {
+				t.Errorf("sitemap was empty, expected path %s", test.wantPath)
+			} else {
+				testutil.AssertEqual(t, "included sitemap location", result.SiteMapUrlMetadata[0].Loc, test.wantPath)
+			}
+		})
+	}
+}
+
 func TestTaxonomy(t *testing.T) {
 
 	initContext := config.NewContext("test")
@@ -112,14 +257,23 @@ func TestTaxonomy(t *testing.T) {
 			wantType:    "other",
 			wantOutPath: "other/basic-post/index.html",
 		},
+		{
+			name:     "Post With Default Type And Custom Template Should Be Added To Manifest",
+			path:     "fakepostloc",
+			fileName: "fakepostloc/2026-06-01-basic_post.md",
+			fileData: []byte("---\ntitle: Hello\ntemplate_id: research.html\n---\n# Header"),
+
+			allowTaxonomyPaths: true,
+
+			wantType:    initContext.DefaultType,
+			wantOutPath: initContext.DefaultType + "/basic-post/index.html",
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-
 			ctx := CreateDefaultContext("public")
-			ctx.PostInputDir = "fakepostloc"
-			ctx.PageInputDir = "fakepageloc"
+			ctx.PostInputDir = test.path
 			ctx.AllowTaxonomyPaths = test.allowTaxonomyPaths
 
 			testFile := fstest.MapFS{test.fileName: &fstest.MapFile{Data: test.fileData}}
@@ -137,7 +291,7 @@ func TestTaxonomy(t *testing.T) {
 			ce := result.SiteContentEntities[0]
 			testutil.AssertEqual(t, "wrong type", ce.ContentMetadata.Type, test.wantType)
 
-			_, ok := result.ContentManifest[test.wantType]
+			_, ok := result.Contents[test.wantType]
 			if !ok {
 				t.Errorf("type was not applied to content manifest %s %s", test.wantType, ce.FileName)
 			}
@@ -223,10 +377,12 @@ func TestLoadValidMetadata(t *testing.T) {
 		fileData fstest.MapFS
 		path     string
 
-		wantTitle    string
-		wantPath     string
-		wantTemplate string
-		wantType     string
+		wantTitle     string
+		wantPath      string
+		wantTemplate  string
+		wantType      string
+		wantImageMime string
+		wantImage     string
 
 		wantDesc     string
 		wantMetaDesc string
@@ -284,6 +440,15 @@ func TestLoadValidMetadata(t *testing.T) {
 			wantDesc:     "test description",
 			wantMetaDesc: "test meta description",
 		},
+		{
+			name: "Post Image Detection",
+			path: "fakepageloc",
+			fileData: fstest.MapFS{
+				"fakepageloc/some_page.html": &fstest.MapFile{Data: []byte("---\nimage: /blah/epicimage.webp\n---\ntest body")},
+			},
+			wantImageMime: "image/webp",
+			wantImage:     "/blah/epicimage.webp",
+		},
 	}
 
 	for _, test := range tests {
@@ -328,6 +493,12 @@ func TestLoadValidMetadata(t *testing.T) {
 			}
 			if test.wantPath != "" {
 				testutil.AssertEqual(t, "path", ce.OutputPath, test.wantPath)
+			}
+			if test.wantImageMime != "" {
+				testutil.AssertEqual(t, "image_mime", ce.ContentMetadata.ImageMime, test.wantImageMime)
+			}
+			if test.wantImageMime != "" {
+				testutil.AssertEqual(t, "image", ce.ContentMetadata.Image, test.wantImage)
 			}
 		})
 	}

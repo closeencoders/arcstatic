@@ -20,7 +20,12 @@ type Markdown struct {
 	goldmark goldmark.Markdown
 }
 
+// TODO:
 type MarkdownResult struct {
+	Markdown []byte
+}
+
+type HTMLResult struct {
 	HTML []byte
 	TOC  []byte
 }
@@ -41,9 +46,9 @@ func NewMarkdown(ctx *config.SiteContext) *Markdown {
 	return &Markdown{ctx: ctx, goldmark: gm}
 }
 
-func (m *Markdown) ToHtml(content []byte) (*MarkdownResult, error) {
+func (m *Markdown) ToHtml(content []byte) (*HTMLResult, error) {
 
-	var result MarkdownResult
+	var result HTMLResult
 	docNode := m.goldmark.Parser().Parse(text.NewReader(content))
 	if m.ctx.MakeTableOfContents {
 		tocBuffer := makeTableOfContents(content, &docNode)
@@ -61,8 +66,20 @@ func (m *Markdown) ToHtml(content []byte) (*MarkdownResult, error) {
 
 func (t *nodeTransformer) Transform(docNode *ast.Document, reader text.Reader, pc parser.Context) {
 
+	ignore := false
 	_ = ast.Walk(docNode, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+
 		if !entering {
+			ignore = false
+			return ast.WalkContinue, nil
+		}
+
+		_, ok := node.AttributeString("ssg-ignore")
+		if ok {
+			ignore = true
+		}
+
+		if ignore {
 			return ast.WalkContinue, nil
 		}
 
