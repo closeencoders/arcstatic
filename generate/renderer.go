@@ -22,7 +22,8 @@ func (t *TemplateRenderer) Load(components map[string][]byte, customFuncs map[st
 
 	funcs := template.FuncMap{
 		"safeHTML": func(s string) template.HTML { return template.HTML(s) },
-		"limit":    limitFunc,
+		"limit":    limit,
+		"values":   values,
 	}
 	for k, v := range customFuncs {
 		funcs[k] = v
@@ -58,7 +59,18 @@ func (t *TemplateRenderer) Render(data any, templateSrc string) ([]byte, error) 
 	return buf.Bytes(), nil
 }
 
-func limitFunc(limit int, data any) any {
+func values(values ...string) map[string]string {
+	valueMap := make(map[string]string)
+	if values == nil {
+		return valueMap
+	}
+	for i := 0; i+1 < len(values); i += 2 {
+		valueMap[values[i]] = values[i+1]
+	}
+	return valueMap
+}
+
+func limit(limit int, data any) any {
 	v := reflect.ValueOf(data)
 	switch v.Kind() {
 	case reflect.Slice, reflect.Array:

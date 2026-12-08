@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,10 +31,18 @@ const (
 	_defaultPageTemplate = "page.html"
 )
 
+type ContentType string
+
+const (
+	PageType     ContentType = "page"
+	PostType     ContentType = "post"
+	ReservedType ContentType = "reserved"
+)
+
 var (
 	isoDateRegex   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 	whitelistRegex = regexp.MustCompile(`[^a-zA-Z0-9.-]+`)
-	minDate        = time.Date(1960, 1, 1, 0, 0, 0, 0, time.UTC)
+	minDate        = time.Date(1800, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	errDatePrefix error = errors.New("file not prefixed with valid date, this can be disabled in configuration at the cost of performance")
 )
@@ -43,15 +52,49 @@ type SitemapUrl struct {
 	LastMod string `xml:"lastmod,omitempty"`
 }
 
-type Manifest map[string][]*ContentMetadata
-
 type SiteMetadata struct {
 	// content entity struct to hold all original content metadata loaded from source material until I find a better pattern
 	SiteContentEntities []*ContentEntity
-	// Represent the state of every categorized content file without holding the entire file in memory
-	ContentManifest Manifest
+	// Reference to all discovered content metadata
+	Contents map[string][]*ContentMetadata
+	// Reference to all discovered taxonomy structures
+	SiteTaxonomyReference map[string]map[string]string
 	// Used for creating xml representations for the site for search engines, like a sitemap.xml
 	SiteMapUrlMetadata []SitemapUrl
+
+	taxonomy map[string][]string
+}
+
+func NewSiteMetadata() *SiteMetadata {
+	return &SiteMetadata{
+		Contents:              make(map[string][]*ContentMetadata),
+		SiteTaxonomyReference: make(map[string]map[string]string),
+		taxonomy:              make(map[string][]string),
+	}
+}
+
+func (sm *SiteMetadata) AddTaxonomy(id string, value string) {
+	if sm.SiteTaxonomyReference[id] == nil {
+		sm.SiteTaxonomyReference[id] = make(map[string]string)
+	}
+	sm.SiteTaxonomyReference[id][value] = value
+}
+
+func (sm *SiteMetadata) FlattenTaxonomy() error {
+	if len(sm.SiteTaxonomyReference) == 0 {
+		return nil
+	}
+	for LevelKey, LevelValue := range sm.SiteTaxonomyReference {
+		for TypeKey := range LevelValue {
+			sm.taxonomy[LevelKey] = append(sm.taxonomy[LevelKey], TypeKey)
+		}
+		sort.Strings(sm.taxonomy[LevelKey])
+	}
+	return nil
+}
+
+func (sm *SiteMetadata) GetFlattenedTaxonomy() map[string][]string {
+	return sm.taxonomy
 }
 
 type ContentEntity struct {
@@ -67,16 +110,20 @@ type ContentEntity struct {
 	OutputPath string
 	// Full path to original content file to be rendered:  pcroot/siteroot/posts/2006-01-02-some-post.md
 	InputPath string
+	// Is it a page a post or what?
+	ContentType ContentType
 }
 
 // TODO: This should be more dynamic, the base values that are standard can be defined, but the user should be able to add whatever they want whenever they want.
 type ContentMetadata struct {
-	Title       string `json:"title" yaml:"title"`
-	Image       string `json:"image" yaml:"image"`
-	Url         string `json:"url" yaml:"url"`
-	Description string `json:"description" yaml:"description"`
-	Author      string `json:"author" yaml:"author"`
-	Handle      string `json:"handle" yaml:"handle"`
+	Title        string `json:"title" yaml:"title"`
+	Image        string `json:"image" yaml:"image"`
+	ImageCaption string `json:"-" yaml:"image_caption"`
+	ImageMime    string `json:"-" yaml:"image_mime"`
+	Url          string `json:"url" yaml:"url"`
+	Description  string `json:"description" yaml:"description"`
+	Author       string `json:"author" yaml:"author"`
+	Handle       string `json:"handle" yaml:"handle"`
 
 	AltImage        string `json:"-" yaml:"alt_image"`
 	MetaDescription string `json:"-" yaml:"meta_description"`
@@ -103,29 +150,29 @@ func NewMetadata(ctx *config.SiteContext, store storage.Storage) *metadata {
 
 func (m *metadata) LoadMetadata(paths ...string) (*SiteMetadata, error) {
 
-	var metadata SiteMetadata
-	metadata.ContentManifest = Manifest{}
+	var siteMetadata SiteMetadata
+	siteMetadata = *NewSiteMetadata()
 	for _, loc := range paths {
-		if err := m.readSiteMetadataFiles(loc, &metadata); err != nil {
+		if err := m.readSiteMetadataFiles(loc, &siteMetadata); err != nil {
 			return nil, fmt.Errorf("failed to load metadata for %s: %w", loc, err)
 		}
 	}
 
-	slices.SortFunc(metadata.SiteContentEntities, func(a, b *ContentEntity) int {
+	slices.SortFunc(siteMetadata.SiteContentEntities, func(a, b *ContentEntity) int {
 		return b.ContentMetadata.Date.Compare(a.ContentMetadata.Date)
 	})
 	// TODO: Split process so that alpha order does not require a sort
-	for k, s := range metadata.ContentManifest {
+	for k, s := range siteMetadata.Contents {
 		slices.SortFunc(s, func(a, b *ContentMetadata) int {
 			return b.Date.Compare(a.Date)
 		})
-		metadata.ContentManifest[k] = s
+		siteMetadata.Contents[k] = s
 	}
 
-	return &metadata, nil
+	return &siteMetadata, nil
 }
 
-func (m *metadata) readSiteMetadataFiles(root string, metadata *SiteMetadata) error {
+func (m *metadata) readSiteMetadataFiles(root string, siteMetadata *SiteMetadata) error {
 
 	baseLog := slog.With("root", root)
 	baseLog.Debug("searching for source files")
@@ -163,138 +210,180 @@ func (m *metadata) readSiteMetadataFiles(root string, metadata *SiteMetadata) er
 			return nil
 		}
 
-		content, err := m.getContentMetadata(fileData.Data, fileData.Name, root)
+		ce, err := m.getContentMetadata(fileData, root)
 		if err != nil {
 			return fmt.Errorf("failed to convert to content %s: %w", path, err)
 		}
-		if content.ContentMetadata.Draft {
+		if ce.ContentMetadata.Draft {
 			log.Debug("is draft")
 			return nil
 		}
-		content.InputPath = path
+		ce.InputPath = path
 
 		if m.ctx.AllowManifest {
-			m.updateManifest(root, content, metadata)
+			m.updateManifest(root, ce, siteMetadata)
 		}
 
-		m.buildPaths(root, content)
+		m.buildPaths(root, ce)
 
 		if m.ctx.MakeSitemapXML {
-			m.updateSitemap(content, metadata)
+			m.updateSitemap(ce, siteMetadata, fileData.LastMod)
 		}
 
-		metadata.SiteContentEntities = append(metadata.SiteContentEntities, content)
+		siteMetadata.SiteContentEntities = append(siteMetadata.SiteContentEntities, ce)
 
 		return err
 	})
 }
 
-func (m *metadata) updateManifest(root string, content *ContentEntity, metadata *SiteMetadata) {
-	cm := &content.ContentMetadata
+func containsAny(data string, query []string) bool {
+	for _, q := range query {
+		if strings.Contains(data, q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *metadata) updateManifest(root string, content *ContentEntity, siteMetadata *SiteMetadata) {
+
+	contentMeta := &content.ContentMetadata
+	contentManifest := siteMetadata.Contents
+
 	if m.ctx.PostInputDir == root {
-		if cm.Type != "" && cm.Type != m.ctx.DefaultType {
-			metadata.ContentManifest[cm.Type] = append(metadata.ContentManifest[cm.Type], cm)
+		if contentMeta.Type != "" && contentMeta.Type != m.ctx.DefaultType {
+			contentManifest[contentMeta.Type] = append(contentManifest[contentMeta.Type], contentMeta)
+			siteMetadata.AddTaxonomy("types", contentMeta.Type)
 		} else {
 			slog.Debug("setting type", "type", m.ctx.DefaultType)
-			cm.Type = m.ctx.DefaultType
+			contentMeta.Type = m.ctx.DefaultType
 		}
 
-		metadata.ContentManifest[m.ctx.DefaultType] = append(metadata.ContentManifest[m.ctx.DefaultType], cm)
+		// The default type must always be set
+		contentManifest[m.ctx.DefaultType] = append(contentManifest[m.ctx.DefaultType], contentMeta)
 
-		m.appendTypes(cm, metadata.ContentManifest, cm.Tags...)
-		m.appendTypes(cm, metadata.ContentManifest, cm.Categories...)
+		m.appendTypes("categories", contentMeta, siteMetadata, contentMeta.Categories...)
+		m.appendTypes("tags", contentMeta, siteMetadata, contentMeta.Tags...)
 	}
 }
 
-func (m *metadata) appendTypes(cm *ContentMetadata, data map[string][]*ContentMetadata, types ...string) {
+func (m *metadata) appendTypes(level string, cm *ContentMetadata, siteMetadata *SiteMetadata, types ...string) {
 	if len(types) == 0 {
 		return
 	}
 	for _, id := range types {
 		id = strings.TrimSpace(id)
 		if id != "" && id != m.ctx.DefaultType {
-			data[id] = append(data[id], cm)
+			siteMetadata.Contents[id] = append(siteMetadata.Contents[id], cm)
+			siteMetadata.AddTaxonomy(level, id)
 		}
 	}
 }
 
+// TODO: The location the file comes from dictate the content type, but not the template used. This may need to change.
 func (m *metadata) buildPaths(root string, ce *ContentEntity) {
 
 	subDir := ""
-	if strings.TrimSpace(ce.ContentMetadata.TemplateId) == "" {
-		switch root {
+	switch root {
+	case m.ctx.PostInputDir:
 
-		case m.ctx.PostInputDir:
-
+		ce.ContentType = PostType
+		if strings.TrimSpace(ce.ContentMetadata.TemplateId) == "" {
 			ce.ContentMetadata.TemplateId = _defaultPostTemplate
-
-			if m.ctx.AllowTaxonomyPaths && ce.ContentMetadata.Type != "" {
-				if len(m.ctx.PostOutputDir) > 1 {
-					subDir = filepath.Join(m.ctx.PostOutputDir, ce.ContentMetadata.Type)
-				} else {
-					subDir = ce.ContentMetadata.Type
-				}
-				slog.Debug("using type path", "type", ce.ContentMetadata.Type, "subdir", subDir)
+		}
+		if m.ctx.AllowTaxonomyPaths && ce.ContentMetadata.Type != "" {
+			if len(m.ctx.PostOutputDir) > 1 {
+				subDir = filepath.Join(m.ctx.PostOutputDir, ce.ContentMetadata.Type)
+			} else {
+				subDir = ce.ContentMetadata.Type
 			}
+			slog.Debug("using type path", "type", ce.ContentMetadata.Type, "subdir", subDir)
+		}
 
-		case m.ctx.PageInputDir:
+	case m.ctx.PageInputDir:
+
+		ce.ContentType = PageType
+		if strings.TrimSpace(ce.ContentMetadata.TemplateId) == "" {
 			ce.ContentMetadata.TemplateId = _defaultPageTemplate
 		}
+
+	default:
+		ce.ContentType = ReservedType
 	}
 
-	usePrettyUrl := !m.ctx.FullHtmlPaths && ce.FileName != _indexHtmlFile
 	usePermalink := len(strings.TrimSpace(ce.ContentMetadata.Permalink)) > 1
 	outFilename := ce.ArtificialFileName
 	if ce.ArtificialFileName != _indexHtmlFile {
 		outFilename = strings.TrimSuffix(ce.ArtificialFileName, filepath.Ext(ce.ArtificialFileName))
 	}
 
-	if usePrettyUrl {
+	if m.isUsePrettyUrl(ce) {
 		if usePermalink {
 			ce.OutputPath = filepath.Join(subDir, ce.ContentMetadata.Permalink, _indexHtmlFile)
 			ce.RelativePath = path.Join(m.ctx.Base, subDir, ce.ContentMetadata.Permalink)
 		} else {
-			// fileName := strings.TrimSuffix(ce.ArtificialFileName, filepath.Ext(ce.ArtificialFileName))
 			ce.OutputPath = filepath.Join(subDir, outFilename, _indexHtmlFile)
 			ce.RelativePath = path.Join(m.ctx.Base, subDir, outFilename)
 		}
+		if !strings.HasSuffix(ce.RelativePath, "/") {
+			ce.RelativePath += "/"
+		}
+		ce.ContentMetadata.Url = ce.RelativePath
 	} else {
+		ce.RelativePath = path.Join(m.ctx.Base, subDir)
+
 		if usePermalink {
 			ce.OutputPath = filepath.Join(subDir, ce.ContentMetadata.Permalink)
+			ce.RelativePath = path.Join(m.ctx.Base, subDir)
+			ce.ContentMetadata.Url = ce.RelativePath
+
 		} else {
 			ce.OutputPath = filepath.Join(subDir, outFilename)
+			if !strings.HasSuffix(ce.OutputPath, ".html") {
+				ce.OutputPath += ".html"
+				ce.ContentMetadata.Url = path.Join(ce.RelativePath, outFilename+".html")
+			}
 		}
-		ce.RelativePath = path.Join(m.ctx.Base, subDir)
 	}
+}
 
-	ce.ContentMetadata.Url = ce.RelativePath
+func (m *metadata) isUsePrettyUrl(ce *ContentEntity) bool {
+	return !m.ctx.FullHtmlPaths && ce.FileName != _indexHtmlFile
+}
+
+func shouldDefaultDescription(extension string, frontmatter ContentMetadata) bool {
+	return (extension != "md" && extension != "markdown") && (frontmatter.Description == "" && frontmatter.MetaDescription == "")
 }
 
 // TODO: the input dir is not a dir, its the path to the content file. this needs to be corrected so the artificial name is
 // the output file name after filtering and the input dir is field name is correct, InPath or something...
-func (m *metadata) getContentMetadata(fileData []byte, fileName string, root string) (*ContentEntity, error) {
+func (m *metadata) getContentMetadata(fileData storage.FileData, root string) (*ContentEntity, error) {
 
-	frontmatter, bodyData, err := SplitFileContent(fileData, m.ctx.FrontmatterToken)
+	frontmatter, bodyData, err := SplitFileContent(fileData.Data, m.ctx.FrontmatterToken)
 	if err != nil {
-		slog.Warn("unable to extract frontmatter, continuing with defaults", "file", fileName, "err", err)
+		slog.Warn("unable to extract frontmatter, continuing with defaults", "file", fileData.Name, "err", err)
+	} else {
+		if shouldDefaultDescription(fileData.Extension, frontmatter) {
+			frontmatter.Description = frontmatter.Title
+		} else {
+			frontmatter.Description = m.extractDescription(frontmatter, bodyData)
+			if strings.TrimSpace(frontmatter.MetaDescription) == "" {
+				frontmatter.MetaDescription = frontmatter.Description
+			}
+		}
 	}
 
-	frontmatter.Description = m.extractDescription(frontmatter, bodyData)
-	if strings.TrimSpace(frontmatter.MetaDescription) == "" {
-		frontmatter.MetaDescription = frontmatter.Description
-	}
-
-	artificialFileName := whitelistRegex.ReplaceAllString(fileName, "-")
+	artificialFileName := whitelistRegex.ReplaceAllString(fileData.Name, "-")
 	artificialFileName = strings.Join(strings.Fields(strings.ToLower(artificialFileName)), "-")
 
 	ce := ContentEntity{
-		FileName:           fileName,
+		FileName:           fileData.Name,
 		ArtificialFileName: artificialFileName,
 		// TODO: transformation to metadata around here or when split from the file should allow the frontmatter to be dynamically set
 		ContentMetadata: frontmatter,
 	}
 
-	datePrefix := isoDateRegex.FindStringIndex(fileName)
+	datePrefix := isoDateRegex.FindStringIndex(fileData.Name)
 	if !m.ctx.AllowNamelessDateSort && root != m.ctx.PageInputDir {
 		if datePrefix == nil || datePrefix[0] != 0 {
 			return nil, errDatePrefix
@@ -313,27 +402,53 @@ func (m *metadata) getContentMetadata(fileData []byte, fileName string, root str
 		}
 	}
 
+	if strings.TrimSpace(ce.ContentMetadata.ImageMime) == "" && strings.TrimSpace(ce.ContentMetadata.Image) != "" {
+		imgMimeType := storage.GetMimeType(ce.ContentMetadata.Image)
+		if strings.HasPrefix(imgMimeType, "image/") {
+			ce.ContentMetadata.ImageMime = imgMimeType
+		} else {
+			slog.Warn("image metadata detected with potentially invalid image MIME type", "img", ce.ContentMetadata.Image, "mime", imgMimeType)
+		}
+	}
+
 	return &ce, nil
 }
 
-func (m *metadata) updateSitemap(content *ContentEntity, metadata *SiteMetadata) {
+func (m *metadata) updateSitemap(ce *ContentEntity, metadata *SiteMetadata, lastMod time.Time) {
 
-	siteUrl, _ := url.Parse(m.ctx.SiteURL)
+	mapUrl, _ := url.Parse(m.ctx.SiteURL)
 	if m.ctx.FullHtmlPaths {
-		siteUrl.Path = path.Join(siteUrl.Path, content.OutputPath)
+		mapUrl.Path = path.Join(mapUrl.Path, ce.OutputPath)
 	} else {
-		siteUrl.Path = path.Join(siteUrl.Path, content.RelativePath)
+		if m.isUsePrettyUrl(ce) {
+			mapUrl.Path = ce.RelativePath
+		} else {
+			mapUrl.Path = path.Join(mapUrl.Path, ce.RelativePath)
+		}
+		if !strings.HasSuffix(mapUrl.String(), "/") {
+			mapUrl = mapUrl.JoinPath("/")
+		}
 	}
 
-	xmlDate := content.ContentMetadata.Date
-	if xmlDate.IsZero() {
-		xmlDate = time.Now()
+	if mapUrl == nil {
+		slog.Warn("unable to process URL for sitemap", "name", ce.FileName)
+		return
 	}
-	xmlUrl := SitemapUrl{
-		Loc:     siteUrl.String(),
-		LastMod: xmlDate.Format(_YYYYMMDD_RFC3339),
+	if len(m.ctx.SitemapExclusions) > 0 {
+		if containsAny(mapUrl.String(), m.ctx.SitemapExclusions) {
+			slog.Debug("map url excluded", "path", mapUrl)
+			return
+		}
 	}
 
+	xmlUrl := SitemapUrl{Loc: mapUrl.String()}
+	if ce.ContentType == PostType {
+		xmlDate := ce.ContentMetadata.Date
+		if xmlDate.IsZero() && m.ctx.SitemapAllowFileLastMod {
+			xmlDate = lastMod
+		}
+		xmlUrl.LastMod = xmlDate.Format(_YYYYMMDD_RFC3339)
+	}
 	metadata.SiteMapUrlMetadata = append(metadata.SiteMapUrlMetadata, xmlUrl)
 }
 
