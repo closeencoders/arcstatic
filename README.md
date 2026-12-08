@@ -2,7 +2,7 @@
 
 <table><thead><tr><th>Branch</th><th>Go Version</th><th>Status</th><th>Coverage</th></tr></thead><tbody><tr><td><a href="https://github.com/closeencoders/arcstatic/tree/main">main</a></td><td><a href="https://github.com/closeencoders/arcstatic/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/closeencoders/arcstatic.svg" alt="Main Go Version"></a></td><td><a href="https://github.com/closeencoders/arcstatic/actions/workflows/go.yml?query=branch%3Amain"><img src="https://github.com/closeencoders/arcstatic/actions/workflows/go.yml/badge.svg?branch=main" alt="Main Status"></a></td><td><a href="https://github.com/closeencoders/arcstatic/actions"><img src="https://raw.githubusercontent.com/closeencoders/arcstatic/badges/.badges/main/coverage.svg?branch=main" alt="Main Coverage"></a></td></tr><tr><td><a href="https://github.com/closeencoders/arcstatic/tree/dev">dev</a></td><td><a href="https://github.com/closeencoders/arcstatic/blob/dev/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/closeencoders/arcstatic.svg" alt="Dev Go Version"></a></td><td><a href="https://github.com/closeencoders/arcstatic/actions/workflows/go.yml?query=branch%3Adev"><img src="https://github.com/closeencoders/arcstatic/actions/workflows/go.yml/badge.svg?branch=dev" alt="Dev Status"></a></td><td><a href="https://github.com/closeencoders/arcstatic/actions"><img src="https://raw.githubusercontent.com/closeencoders/arcstatic/badges/.badges/dev/coverage.svg?branch=dev" alt="Dev Coverage"></a></td></tr></tbody></table>
 
-Arcstatic is a simple static site generator practice/learning project. While not intended for a production environment, I do personally use it for my own projects.
+Arcstatic is a simple static site generator practice/learning project. While originally not intended for a production environment, I do personally use it for my own projects. I occasionally talk about this project and other on my [blog](https://closeencoders.com/blog/)
 
 **(Documentation work in progress, this code is not fully released or completed yet)**
 
@@ -61,6 +61,14 @@ arcstatic --in ./rendered/website --port 4000 --serve
 arcstatic -i ./rendered/website -p 4000 -s
 ```
 
+## Taxonomy
+
+The taxonomy is a bit opinionated for now and is structured as follows:
+
+`Type --> Category --> Tag`
+
+The type has a default that represents the most accessible way to iterate through all valid content rendered in the system.
+
 ## Example Configuration
 
 Create an `arcconfig.yml` file in the root directory of your project:
@@ -102,9 +110,13 @@ sitemap_exclusions:
 
 The engine uses Goldmark and Go’s built-in templating to loop over entities while remaining simple and broadly compatible.
 
+### Show Everything
+
+You do not need a template, you can inline everything in the loop based on you default type.
+
 ```html
 <div ... >
-<!-- Represents the default_type override in example configuration -->
+<!-- Represents the default_type override from the example configuration -->
 {{range .blog}}
 <article>
     <a ... href="{{.Url}}">
@@ -128,6 +140,31 @@ The engine uses Goldmark and Go’s built-in templating to loop over entities wh
 {{end}}
 </div>
 ```
+
+### Show By Type With Limit
+
+If you only want to loop through the most recent items, you can use the nested `limit` function. In this example, the `post-listing-component.html` reference represents a reusable component, the dot "." passes in the current page metadata.
+
+```html
+<div>
+{{range limit 6 .posts}}{{template "post-listing-component.html" .}}{{end}}
+</div>
+```
+
+Super simple `post-listing-component.html` example:
+
+```html
+<article>
+<a href="{{.Url}}">
+    <h2>{{.Date.Format "Jan 02, 2006"}} | {{.Title}}</h2>
+    <div class="post-card-text"><p data-nosnippet>
+        {{if .Type }}{{ .Type }}{{ end }}
+        {{if .Categories}} / {{range $index, $cat := .Categories}}{{if $index}}, {{end}}{{$cat}}{{end}}{{end}}
+        {{if .Tags}} / {{range $index, $tag := .Tags}}{{if $index}}, {{end}}{{$tag}}{{end}}{{end}}
+    </p></div>
+</a></article>
+```
+
 
 ## Example Page Template
 
@@ -195,14 +232,24 @@ For the template, it should work as expected with you metadata available at runt
 
 The nested `values` function allows for passing in strings to a component which is pre-rendered before consuming the parent template.
 
+In The Content:
 ```go
-{{template "image-figure.html" (values "ImagePath" "/assets/img/posts/epic-image.webp" "Loading" "Lazy" "AltText" "Epic Image")}}
+{{template "image-figure.html" (values "ImagePath" "/assets/img/posts/epic-image.webp" "Loading" "lazy" "AltText" "Epic Image")}}
 ```
 
+In The Template:
 ```html
 <figure>
     <img src="{{.ImagePath}}" {{if .Loading}}loading="{{.Loading}}"{{end}} alt="{{.AltText}}">
     <figcaption>{{.AltText}}</figcaption>
+</figure>
+```
+
+Expected Output:
+```html
+<figure>
+    <img src="/assets/img/posts/epic-image.webp" loading="lazy" alt="Epic Image">
+    <figcaption>Epic Image</figcaption>
 </figure>
 ```
 
